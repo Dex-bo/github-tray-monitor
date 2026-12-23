@@ -11,12 +11,19 @@ class RateLimited(GitHubError):
     pass
 
 
+def summary(c):
+    info = c["commit"]
+    return {"title": (info["message"].splitlines() or [""])[0],
+            "author": info["author"]["name"], "date": info["committer"]["date"],
+            "url": c["html_url"]}
+
+
 def check(repo, state, token):
     """Return (new_state, new_commits, more). The first check only records a baseline."""
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    if state.get("etag"):
+    if state.get("etag") and "last" in state:
         headers["If-None-Match"] = state["etag"]
     r = requests.get(f"https://api.github.com/repos/{repo}/commits",
                      headers=headers, params={"per_page": 30}, timeout=15)
@@ -24,7 +31,7 @@ def check(repo, state, token):
     if r.status_code == 304:
         return state, [], False
     if r.status_code == 409:  # empty repository
-        return {"sha": "", "etag": ""}, [], False
+        return {"sha": "", "etag": "", "last": None}, [], False
     if r.status_code == 429 or (r.status_code == 403 and (
             r.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in r.headers)):
         wait = int(r.headers.get("retry-after", 0)) or max(
@@ -36,7 +43,8 @@ def check(repo, state, token):
 
     commits = r.json()
     new_state = {"sha": commits[0]["sha"] if commits else "",
-                 "etag": r.headers.get("etag", "")}
+                 "etag": r.headers.get("etag", ""),
+                 "last": summary(commits[0]) if commits else None}
     old = state.get("sha")
     if old is None:
         return new_state, [], False

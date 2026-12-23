@@ -1,33 +1,78 @@
 import re
 import sys
 import threading
+from datetime import datetime, timezone
 import webbrowser
 
 import requests
 from PySide6.QtCore import QLockFile, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMenu, QMessageBox, QPushButton,
+                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
 import autostart
 import github_api
 import storage
+import theme
 
 
-def make_icon():
+def make_icon(unread=False):
     pix = QPixmap(64, 64)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#238636"))
+    p.setBrush(QColor("#2557D6"))
     p.setPen(Qt.NoPen)
     p.drawEllipse(2, 2, 60, 60)
     p.setPen(QColor("white"))
     p.setFont(QFont("Arial", 24, QFont.Bold))
     p.drawText(pix.rect(), Qt.AlignCenter, "GH")
+    if unread:
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#F5A524"))
+        p.drawEllipse(40, 0, 24, 24)
     p.end()
     return QIcon(pix)
+
+
+def ago(iso):
+    then = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    s = max(int((datetime.now(timezone.utc) - then).total_seconds()), 0)
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if s >= size:
+            n = s // size
+            return f"{n} {unit}{'s' if n > 1 else ''} ago"
+    return "just now"
+
+
+def label(text, name="", wrap=False):
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)  # commit text must never render as HTML
+    w.setObjectName(name)
+    if wrap:
+        w.setWordWrap(True)
+        w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    return w
+
+
+def button(text, slot, name=""):
+    b = QPushButton(text)
+    b.setObjectName(name)
+    b.setCursor(Qt.PointingHandCursor)
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def row(layout, *items):
+    box = QHBoxLayout()
+    for item in items:
+        if item is None:
+            box.addStretch()
+        else:
+            box.addWidget(item)
+    layout.addLayout(box)
 
 
 class Window(QWidget):
@@ -37,37 +82,102 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.cfg = storage.load()
-        self.busy = False
-        self.last_url = None
-        self.status = {}
+        self.busy = self.again = self.paused = False
+        self.last_url = self.removed = self.checked_at = None
+        self.status, self.unread = {}, set()
+        self.setObjectName("root")
         self.setWindowTitle("GitHub Tray Monitor")
-        self.resize(520, 400)
+        self.resize(560, 620)
+        self.setMinimumSize(440, 420)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 18)
+        self.pages = QStackedWidget()
+        outer.addWidget(self.pages)
+        self.build_home()
+        self.build_settings()
+        self.build_tray()
+        self.apply_theme()
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(lambda _: self.apply_theme())
+        self.checked.connect(self.on_checked)
+        self.finished.connect(self.on_finished)
+        self.timer = QTimer(self, interval=self.cfg["interval"] * 1000)
+        self.timer.timeout.connect(self.check_now)
+        self.timer.start()
+        self.refresh()
+        QTimer.singleShot(5000, self.check_now)  # give the network time after login
 
-        layout = QVBoxLayout(self)
-        self.entry = QLineEdit(placeholderText="owner/repo or GitHub URL")
+    def page(self):
+        w = QWidget(objectName="body")
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.pages.addWidget(w)
+        return layout
+
+    def build_home(self):
+        layout = self.page()
+        row(layout, label("Repositories", "title"), None,
+            button("Check now", self.check_now),
+            button("Settings", lambda: self.pages.setCurrentIndex(1)))
+        self.summary = label("", "muted")
+        layout.addWidget(self.summary)
+        self.entry = QLineEdit(placeholderText="Paste a GitHub URL or type owner/repo")
         self.entry.returnPressed.connect(self.add_repo)
-        self._row(layout, self.entry, self._button("Add", self.add_repo))
-        self.list = QListWidget()
-        self.list.itemDoubleClicked.connect(lambda i: webbrowser.open(
-            f"https://github.com/{i.data(Qt.UserRole)}/commits"))
-        layout.addWidget(self.list)
-        self._row(layout, self._button("Remove selected", self.remove_repo),
-                  self._button("Check now", self.check_now))
-        self.token = QLineEdit(storage.get_token(), echoMode=QLineEdit.Password)
-        self._row(layout, QLabel("Token (optional)"), self.token,
-                  self._button("Save", self.save_token))
-        self.interval = QSpinBox(minimum=60, maximum=3600, suffix=" s")
+        self.entry.textChanged.connect(lambda _: self.error.hide())
+        row(layout, self.entry, button("Add repository", self.add_repo, "primary"))
+        self.error = label("", "error")
+        self.error.hide()
+        layout.addWidget(self.error)
+        scroll = QScrollArea(widgetResizable=True)
+        body = QWidget(objectName="body")
+        self.cards = QVBoxLayout(body)
+        self.cards.setContentsMargins(0, 0, 0, 0)
+        self.cards.setSpacing(8)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        self.toast = QWidget()
+        box = QVBoxLayout(self.toast)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.toast_text = label("", "muted")
+        row(box, self.toast_text, None, button("Undo", self.undo))
+        self.toast.hide()
+        self.toast_timer = QTimer(self, singleShot=True, interval=6000)
+        self.toast_timer.timeout.connect(self.toast.hide)
+        layout.addWidget(self.toast)
+
+    def build_settings(self):
+        layout = self.page()
+        row(layout, label("Settings", "title"), None,
+            button("Back", lambda: self.pages.setCurrentIndex(0)))
+        form = QFormLayout()
+        form.setSpacing(12)
+        self.interval = QSpinBox(minimum=60, maximum=3600, suffix=" seconds")
         self.interval.setValue(self.cfg["interval"])
         self.interval.valueChanged.connect(self.set_interval)
+        form.addRow("Check every", self.interval)
+        self.token = QLineEdit(storage.get_token(), echoMode=QLineEdit.Password)
+        form.addRow("GitHub token", self.token)
+        layout.addLayout(form)
+        layout.addWidget(label("Optional. Needed for private repositories and "
+                               "for a higher request limit.", "muted", True))
+        self.saved = label("", "muted")
+        row(layout, button("Save token", self.save_token, "primary"), self.saved, None)
         boot = QCheckBox("Start at login")
         boot.setChecked(autostart.is_enabled())
         boot.toggled.connect(autostart.set_enabled)
-        self._row(layout, QLabel("Check every"), self.interval, boot)
+        layout.addWidget(boot)
+        layout.addStretch()
 
+    def build_tray(self):
         self.tray = QSystemTrayIcon(make_icon(), self)
         menu = QMenu(self)
         menu.addAction("Open", self.open_window)
         menu.addAction("Check now", self.check_now)
+        pause = menu.addAction("Pause checking")
+        pause.setCheckable(True)
+        pause.toggled.connect(self.set_paused)
         menu.addSeparator()
         menu.addAction("Quit", QApplication.quit)
         self.tray.setContextMenu(menu)
@@ -78,56 +188,114 @@ class Window(QWidget):
             lambda: self.last_url and webbrowser.open(self.last_url))
         self.tray.show()
 
-        self.checked.connect(self.on_checked)
-        self.finished.connect(lambda: setattr(self, "busy", False))
-        self.timer = QTimer(self, interval=self.cfg["interval"] * 1000)
-        self.timer.timeout.connect(self.check_now)
-        self.timer.start()
+    def apply_theme(self):
+        hints = QApplication.styleHints()
+        dark = hasattr(hints, "colorScheme") and hints.colorScheme() == Qt.ColorScheme.Dark
+        QApplication.instance().setStyleSheet(
+            theme.QSS.format(**(theme.DARK if dark else theme.LIGHT)))
+
+    def set_paused(self, on):
+        self.paused = on
+        if on:
+            self.timer.stop()
+        else:
+            self.timer.start()
+            self.check_now()
         self.refresh()
-        QTimer.singleShot(5000, self.check_now)  # give the network time after login
 
-    def _row(self, layout, *widgets):
-        row = QHBoxLayout()
-        for w in widgets:
-            row.addWidget(w)
-        layout.addLayout(row)
-
-    def _button(self, text, slot):
-        b = QPushButton(text)
-        b.clicked.connect(lambda: slot())
-        return b
+    def card(self, repo, state):
+        frame = QFrame(objectName="card")
+        frame.setProperty("unread", repo in self.unread)
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(14, 12, 14, 12)
+        new = "  (new commits)" if repo in self.unread else ""
+        box.addWidget(label(repo + new, "repo", True))
+        last = state.get("last")
+        if last:
+            box.addWidget(label(last["title"], wrap=True))
+            box.addWidget(label(f"{last['author']}, {ago(last['date'])}", "muted", True))
+        else:
+            box.addWidget(label("No commits yet" if "last" in state
+                                else "Waiting for first check", "muted"))
+        if self.status.get(repo):
+            box.addWidget(label(self.status[repo], "error", True))
+        row(box, None, button("Remove", lambda: self.remove_repo(repo)),
+            button("View commits", lambda: self.view(repo)))
+        return frame
 
     def refresh(self):
-        selected = self.list.currentItem()
-        selected = selected and selected.data(Qt.UserRole)
-        self.list.clear()
-        for repo in self.cfg["repos"]:
-            item = QListWidgetItem(f"{repo}   —   {self.status.get(repo, 'waiting')}")
-            item.setData(Qt.UserRole, repo)
-            self.list.addItem(item)
-            if repo == selected:
-                self.list.setCurrentItem(item)
+        while self.cards.count():
+            widget = self.cards.takeAt(0).widget()
+            if widget:
+                widget.deleteLater()
+        for repo, state in self.cfg["repos"].items():
+            self.cards.addWidget(self.card(repo, state))
+        if not self.cfg["repos"]:
+            empty = label("Add your first repository above.\nYou’ll get a notification "
+                          "when someone commits to it.", "muted", True)
+            empty.setAlignment(Qt.AlignCenter)
+            self.cards.addWidget(empty)
+        self.cards.addStretch()
+        n = len(self.cfg["repos"])
+        text = f"Watching {n} repositor{'y' if n == 1 else 'ies'}."
+        if self.paused:
+            text += " Checking is paused."
+        elif self.busy:
+            text += " Checking now…"
+        elif self.checked_at:
+            text += f" Last checked at {self.checked_at}."
+        self.summary.setText(text)
+        self.tray.setIcon(make_icon(bool(self.unread)))
+
+    def view(self, repo):
+        webbrowser.open(f"https://github.com/{repo}/commits")
+        self.unread.discard(repo)
+        self.refresh()
+
+    def on_finished(self):
+        self.busy = False
+        self.checked_at = datetime.now().strftime("%H:%M")
+        self.refresh()
+        if self.again:
+            self.again = False
+            self.check_now()
+
+    def undo(self):
+        if self.removed:
+            repo, state = self.removed
+            self.cfg["repos"].setdefault(repo, state)
+            self.removed = None
+            storage.save(self.cfg)
+            self.toast.hide()
+            self.refresh()
 
     def add_repo(self):
         text = self.entry.text().strip()
         text = re.sub(r"^(https?://github\.com/|git@github\.com:)", "", text)
         text = text.rstrip("/").removesuffix(".git")
         if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", text):
-            QMessageBox.warning(self, "Invalid", "Enter it as owner/repo")
+            self.error.setText("That doesn’t look like a repository. Use owner/repo.")
+            self.error.show()
             return
         if text.lower() not in (r.lower() for r in self.cfg["repos"]):
             self.cfg["repos"][text] = {}
             storage.save(self.cfg)
             self.refresh()
             self.check_now()
+        else:
+            self.error.setText("You’re already watching that repository.")
+            self.error.show()
+            return
         self.entry.clear()
 
-    def remove_repo(self):
-        item = self.list.currentItem()
-        if item:
-            self.cfg["repos"].pop(item.data(Qt.UserRole), None)
-            storage.save(self.cfg)
-            self.refresh()
+    def remove_repo(self, repo):
+        self.removed = (repo, self.cfg["repos"].pop(repo))
+        self.unread.discard(repo)
+        storage.save(self.cfg)
+        self.toast_text.setText(f"Removed {repo}")
+        self.toast.show()
+        self.toast_timer.start()
+        self.refresh()
 
     def save_token(self):
         try:
@@ -135,6 +303,7 @@ class Window(QWidget):
         except Exception as e:
             QMessageBox.warning(self, "Keychain error", str(e))
             return
+        self.saved.setText("Token saved")
         self.check_now()
 
     def set_interval(self, seconds):
@@ -144,6 +313,7 @@ class Window(QWidget):
 
     def check_now(self):
         if self.busy:
+            self.again = True
             return
         self.busy = True
         repos = {k: dict(v) for k, v in self.cfg["repos"].items()}
@@ -168,7 +338,7 @@ class Window(QWidget):
     def on_checked(self, repo, state, commits, more, error):
         if repo not in self.cfg["repos"]:
             return  # removed while checking
-        self.status[repo] = error or "OK"
+        self.status[repo] = error
         if state is not None and state != self.cfg["repos"][repo]:
             self.cfg["repos"][repo] = state
             storage.save(self.cfg)
@@ -177,6 +347,7 @@ class Window(QWidget):
             author = latest["commit"]["author"]["name"]
             message = (latest["commit"]["message"].splitlines() or [""])[0]
             count = f"{len(commits)}{'+' if more else ''} new commit(s)"
+            self.unread.add(repo)
             self.last_url = latest["html_url"]
             self.tray.showMessage(f"{repo}: {count}", f"{author}: {message}",
                                   QSystemTrayIcon.Information, 10000)
@@ -197,6 +368,7 @@ class Window(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(make_icon())
     storage.APP_DIR.mkdir(exist_ok=True)
