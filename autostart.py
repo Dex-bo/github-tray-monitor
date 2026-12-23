@@ -16,7 +16,7 @@ def _command():
     pythonw = exe.with_name("pythonw.exe")  # no console window on Windows
     if sys.platform == "win32" and pythonw.exists():
         exe = pythonw
-    return [str(exe), str(Path(__file__).resolve().with_name("main.py"))]
+    return [str(exe), str(Path(__file__).resolve().with_name("main.py")), "--child"]
 
 
 def is_enabled():

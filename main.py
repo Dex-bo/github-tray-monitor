@@ -7,13 +7,14 @@ import webbrowser
 import requests
 from PySide6.QtCore import QLockFile, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout,
-                               QGraphicsDropShadowEffect, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout,
+                               QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
 import autostart
+import background
 import github_api
 import storage
 import theme
@@ -61,21 +62,11 @@ def label(text, name="", wrap=False):
     return w
 
 
-def shadow(widget, blur=22, y=6):
-    effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(blur)
-    effect.setOffset(0, y)
-    effect.setColor(QColor(20, 20, 70, 80))
-    widget.setGraphicsEffect(effect)
-
-
 def button(text, slot, name=""):
     b = QPushButton(text)
     b.setObjectName(name)
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(lambda: slot())
-    if name == "primary":
-        shadow(b, 18, 4)
     return b
 
 
@@ -105,16 +96,13 @@ class Window(QWidget):
         self.resize(560, 620)
         self.setMinimumSize(440, 420)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 18, 20, 18)
+        outer.setContentsMargins(24, 22, 24, 20)
         self.pages = QStackedWidget()
         outer.addWidget(self.pages)
         self.build_home()
         self.build_settings()
         self.build_tray()
         self.apply_theme()
-        hints = QApplication.styleHints()
-        if hasattr(hints, "colorSchemeChanged"):
-            hints.colorSchemeChanged.connect(lambda _: self.apply_theme())
         self.checked.connect(self.on_checked)
         self.finished.connect(self.on_finished)
         self.timer = QTimer(self, interval=self.cfg["interval"] * 1000)
@@ -135,7 +123,7 @@ class Window(QWidget):
         layout = self.page()
         row(layout, label("Repositories", "title"), None,
             button("Check now", self.check_now),
-            button("Settings", lambda: self.pages.setCurrentIndex(1)))
+            button("Settings", lambda: self.pages.setCurrentIndex(1), "quiet"))
         self.summary = label("", "muted")
         layout.addWidget(self.summary)
         self.entry = QLineEdit(placeholderText="Paste a GitHub URL or type owner/repo")
@@ -148,8 +136,8 @@ class Window(QWidget):
         scroll = QScrollArea(widgetResizable=True)
         body = QWidget(objectName="body")
         self.cards = QVBoxLayout(body)
-        self.cards.setContentsMargins(10, 6, 10, 16)
-        self.cards.setSpacing(14)
+        self.cards.setContentsMargins(0, 6, 4, 6)
+        self.cards.setSpacing(10)
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
         self.toast = QWidget()
@@ -172,12 +160,6 @@ class Window(QWidget):
         self.interval.setValue(self.cfg["interval"])
         self.interval.valueChanged.connect(self.set_interval)
         form.addRow("Check every", self.interval)
-        self.mode = QComboBox()
-        for text, key in (("Match system", "system"), ("Light", "light"), ("Dark", "dark")):
-            self.mode.addItem(text, key)
-        self.mode.setCurrentIndex(max(self.mode.findData(self.cfg.get("theme", "system")), 0))
-        self.mode.currentIndexChanged.connect(self.set_theme)
-        form.addRow("Theme", self.mode)
         self.token = QLineEdit(storage.get_token(), echoMode=QLineEdit.Password)
         form.addRow("GitHub token", self.token)
         layout.addLayout(form)
@@ -210,19 +192,10 @@ class Window(QWidget):
         self.tray.show()
 
     def apply_theme(self):
-        mode = self.cfg.get("theme", "system")
-        if mode == "system":
-            hints = QApplication.styleHints()
-            dark = hasattr(hints, "colorScheme") and hints.colorScheme() == Qt.ColorScheme.Dark
-        else:
-            dark = mode == "dark"
-        QApplication.instance().setStyleSheet(
-            theme.stylesheet(theme.DARK if dark else theme.LIGHT))
-
-    def set_theme(self):
-        self.cfg["theme"] = self.mode.currentData()
-        storage.save(self.cfg)
-        self.apply_theme()
+        hints = QApplication.styleHints()
+        if hasattr(hints, "setColorScheme"):  # dark title bar on Qt 6.8+
+            hints.setColorScheme(Qt.ColorScheme.Dark)
+        QApplication.instance().setStyleSheet(theme.QSS)
 
     def set_paused(self, on):
         self.paused = on
@@ -236,21 +209,24 @@ class Window(QWidget):
     def card(self, repo, state):
         frame = QFrame(objectName="card")
         frame.setProperty("unread", repo in self.unread)
-        shadow(frame)
         box = QVBoxLayout(frame)
-        box.setContentsMargins(14, 12, 14, 12)
-        new = "  (new commits)" if repo in self.unread else ""
-        box.addWidget(label(repo + new, "repo", True))
+        box.setContentsMargins(16, 14, 16, 10)
+        box.setSpacing(6)
+        header = [label(repo, "repo")]
+        header[0].setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        if repo in self.unread:
+            header.append(label("New", "badge"))
+        row(box, *header)
         last = state.get("last")
         if last:
             box.addWidget(label(last["title"], wrap=True))
-            box.addWidget(label(f"{last['author']}, {ago(last['date'])}", "muted", True))
+            box.addWidget(label(f"{last['author']} committed {ago(last['date'])}", "muted", True))
         else:
             box.addWidget(label("No commits yet" if "last" in state
-                                else "Waiting for first check", "muted"))
+                                else "Waiting for the first check", "muted"))
         if self.status.get(repo):
             box.addWidget(label(self.status[repo], "error", True))
-        row(box, None, button("Remove", lambda: self.remove_repo(repo)),
+        row(box, None, button("Remove", lambda: self.remove_repo(repo), "quiet"),
             button("View commits", lambda: self.view(repo)))
         return frame
 
@@ -398,6 +374,9 @@ class Window(QWidget):
 
 
 def main():
+    if background.detach():
+        print("GitHub Tray Monitor is running in the background. Look for its tray icon.")
+        return 0
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)

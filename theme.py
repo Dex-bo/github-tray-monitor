@@ -1,39 +1,35 @@
-"""Blue and pink 3D look. Raised items have a thick bottom edge that sinks when pressed."""
-COMMON = dict(blue="#2F63E8", pink="#C93280", blue_edge="#1C3F9E", pink_edge="#86195A")
-LIGHT = dict(COMMON, bg1="#E6EEFF", bg2="#FFE6F3", card1="#FFFFFF", card2="#F1F4FD",
-             text="#1B2140", muted="#545D80", line="#D3DAF0", edge="#AAB6DE",
-             bad="#B42318")
-DARK = dict(COMMON, bg1="#121735", bg2="#2A1230", card1="#2A3158", card2="#1F2547",
-            text="#F0F2FF", muted="#B1B9DC", line="#414A7A", edge="#080B1C",
-            bad="#FF9B90")
-
-
-def stylesheet(c):
-    return QSS.format(**c)
-
-
+"""Flat blue and pink dark theme."""
 QSS = """
-QWidget {{ color: {text}; font-size: 13px; }}
-QWidget#root {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {bg1}, stop:1 {bg2}); }}
-QWidget#body, QScrollArea, QScrollArea > QWidget {{ background: transparent; border: none; }}
-QMenu, QMessageBox, QComboBox QAbstractItemView {{ background: {card1}; color: {text}; }}
-QMenu::item:selected {{ background: {blue}; color: white; }}
-QLabel#title {{ font-size: 24px; font-weight: 800; }}
-QLabel#muted {{ color: {muted}; }}
-QLabel#error {{ color: {bad}; }}
-QLabel#repo {{ font-size: 16px; font-weight: 700; }}
-QFrame#card {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {card1}, stop:1 {card2});
-  border: 1px solid {line}; border-bottom: 5px solid {edge}; border-radius: 14px; }}
-QFrame#card[unread="true"] {{ border-color: {pink}; border-bottom-color: {pink_edge}; }}
-QLineEdit, QSpinBox, QComboBox {{ background: {card2}; border: 1px solid {line};
-  border-top: 3px solid {edge}; border-radius: 10px; padding: 7px 10px; }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {blue}; }}
-QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {card1}, stop:1 {card2});
-  border: 1px solid {line}; border-bottom: 4px solid {edge}; border-radius: 10px;
-  padding: 6px 14px; font-weight: 600; }}
-QPushButton:hover, QPushButton:focus {{ border-color: {blue}; }}
-QPushButton#primary {{ color: white; border-color: {blue_edge};
-  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {blue}, stop:1 {pink}); }}
-QPushButton#primary:hover, QPushButton#primary:focus {{ border-color: white; border-bottom-color: {pink_edge}; }}
-QPushButton:pressed {{ border-bottom-width: 1px; margin-top: 3px; }}
+QWidget { color: #EEF0FF; font-family: "Segoe UI", "Helvetica Neue", sans-serif; font-size: 13px; }
+QWidget#root, QMenu, QMessageBox { background: #0F1226; }
+QWidget#body, QScrollArea, QScrollArea > QWidget { background: transparent; border: none; }
+QMenu { border: 1px solid #2E345C; padding: 4px; }
+QMenu::item { padding: 6px 24px; border-radius: 4px; }
+QMenu::item:selected { background: #2E345C; }
+QLabel#title { font-size: 24px; font-weight: 700; }
+QLabel#muted { color: #A3A9CE; }
+QLabel#error { color: #FF9B9B; }
+QLabel#repo { font-size: 15px; font-weight: 600; color: #8FB0FF; }
+QLabel#badge { background: #FF5FA8; color: #0F1226; border-radius: 9px;
+               padding: 1px 9px; font-weight: 700; font-size: 11px; }
+QFrame#card { background: #181C37; border: 1px solid #262B4F; border-radius: 12px; }
+QFrame#card:hover { border-color: #4C7DFF; }
+QFrame#card[unread="true"] { border-color: #FF5FA8; }
+QLineEdit, QSpinBox { background: #181C37; border: 1px solid #2E345C; border-radius: 8px;
+                      padding: 9px 12px; selection-background-color: #4C7DFF; }
+QLineEdit:focus, QSpinBox:focus { border-color: #4C7DFF; }
+QPushButton { background: #222747; border: 1px solid #222747; border-radius: 8px;
+              padding: 8px 14px; font-weight: 600; }
+QPushButton:hover { background: #2E345C; }
+QPushButton:focus { border-color: #8FB0FF; }
+QPushButton:pressed { background: #394071; }
+QPushButton#quiet { background: transparent; border-color: transparent; color: #A3A9CE; }
+QPushButton#quiet:hover { background: #222747; color: #FF8FC2; }
+QPushButton#quiet:focus { border-color: #8FB0FF; }
+QPushButton#primary { color: #0F1226; border-color: transparent;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6A94FF, stop:1 #FF6FB1); }
+QPushButton#primary:hover, QPushButton#primary:focus { border-color: white; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: #2E345C; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """

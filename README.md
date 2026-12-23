@@ -4,6 +4,9 @@
     pip install -r requirements.txt
     python main.py
 
+It detaches from the terminal, so you can close VS Code. Errors go to
+`~/.github_tray_monitor/app.log`. Use `python main.py --foreground` to debug.
+
 ## Use
 1. Add `owner/repo` (or paste the GitHub URL).
 2. Tick **Start at login**.
